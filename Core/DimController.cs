@@ -186,7 +186,7 @@ internal sealed class DimController : IDisposable
             return;
         }
 
-        IntPtr foreground = Win32.GetForegroundWindow();
+        IntPtr foreground = TargetWindow(Win32.GetForegroundWindow());
         switch (Classify(foreground))
         {
             case TargetKind.Ignore:
@@ -339,6 +339,19 @@ internal sealed class DimController : IDisposable
         foreach (DimZone zone in _zones)
             zone.Hide(FadeMs);
         _taskbar.Hide(FadeMs);
+    }
+
+    // An owned tool window is auxiliary UI of the window that owns it, e.g. Edge's Ctrl+F find bar takes
+    // the foreground as a small owned tool window. Keep the owner as the bright target instead of dimming
+    // it around the popup.
+    private IntPtr TargetWindow(IntPtr foreground)
+    {
+        if (foreground == IntPtr.Zero || !Win32.IsToolWindow(foreground))
+            return foreground;
+        IntPtr owner = Win32.GetAncestor(foreground, Win32.GA_ROOTOWNER);
+        return owner != IntPtr.Zero && owner != foreground && Classify(owner) == TargetKind.Dim
+            ? owner
+            : foreground;
     }
 
     // Popup menus are ignored too, but they belong to apps rather than to the taskbar.
