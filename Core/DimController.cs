@@ -273,8 +273,12 @@ internal sealed class DimController : IDisposable
         for (int i = 0; i < _zones.Count; i++)
         {
             if (i < plan.Count && plan[i].Target != IntPtr.Zero)
-                _zones[i].Show(plan[i].Target, plan[i].Bounds, Cuts(plan[i].Target, windows, taskbars),
-                    !_excludedWindows.Contains(_zones[i].Target), switching, alpha, fadeMs);
+            {
+                List<Cut> cuts = Cuts(plan[i].Target, windows, taskbars, out var companions);
+                // The previous window stays bright too when it is an excluded app or another snapped window.
+                bool fadePrevious = !_excludedWindows.Contains(_zones[i].Target) && !companions.Contains(_zones[i].Target);
+                _zones[i].Show(plan[i].Target, plan[i].Bounds, cuts, fadePrevious, switching, alpha, fadeMs);
+            }
             else
                 _zones[i].Hide(fadeMs);
         }
@@ -301,31 +305,31 @@ internal sealed class DimController : IDisposable
         List<(IntPtr Handle, Cut Cut)> windows = CuttingWindows();
         foreach (DimZone zone in _zones)
             if (zone.Target != IntPtr.Zero)
-                zone.SetCuts(Cuts(zone.Target, windows, taskbars));
+                zone.SetCuts(Cuts(zone.Target, windows, taskbars, out _));
     }
 
     private uint _passes;
 
-    // The windows that shape the haze, front to back; none without excluded apps.
+    // The windows that shape the haze, front to back.
     private List<(IntPtr Handle, Cut Cut)> CuttingWindows()
     {
         var windows = new List<(IntPtr, Cut)>();
         _excludedWindows.Clear();
-        if (_settings.ExcludedApps.Count == 0)
-            return windows;
 
         // Each pass leaves a few kilobytes of garbage, which .NET would let grow to tens of megabytes before collecting it.
         if (++_passes % 100 == 0)
             GC.Collect(0);
 
-        var names = _settings.ExcludedApps.Select(app => app.Exe).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var names = _settings.ExcludedApps.Count > 0
+            ? _settings.ExcludedApps.Select(app => app.Exe).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : null;
         for (IntPtr h = Win32.GetTopWindow(IntPtr.Zero); h != IntPtr.Zero; h = Win32.GetWindow(h, Win32.GW_HWNDNEXT))
         {
             // Most windows are invisible: skipping them first keeps this cheap while a window is being moved.
             // Topmost windows are above the haze anyway, and often invisible full-screen overlays.
             if (!Win32.IsWindowVisible(h) || Win32.IsTopmost(h) || Classify(h) != TargetKind.Dim || !Win32.TryGetFrameBounds(h, out var frame) || frame.IsEmpty)
                 continue;
-            bool excluded = ExcludedApp.PathOf(h) is { } path && names.Contains(Path.GetFileName(path));
+            bool excluded = names != null && ExcludedApp.PathOf(h) is { } path && names.Contains(Path.GetFileName(path));
             if (excluded)
                 _excludedWindows.Add(h);
             windows.Add((h, new Cut(frame, excluded, CornerRadius(h, frame))));
@@ -334,16 +338,33 @@ internal sealed class DimController : IDisposable
     }
 
     /// <summary>
-    /// What the haze beneath <paramref name="target"/> leaves clear: the taskbars, and windows of excluded apps where
-    /// they can be seen. Windows are painted from the bottom up: an excluded one makes a hole, any other one above it
-    /// closes the part it covers. The target and ordinary windows in front of it are above the haze, so they don't
-    /// count; otherwise dragging the target would leave its old shape on an excluded window.
+    /// What the haze beneath <paramref name="target"/> leaves clear: the taskbars, windows of excluded apps where
+    /// they can be seen, and other windows snapped on the same monitor. Windows are painted from the bottom up:
+    /// an excluded or snapped one makes a hole, any other one above it closes the part it covers. The target and
+    /// ordinary windows in front of it are above the haze, so they don't count; otherwise dragging the target
+    /// would leave its old shape on an excluded window.
     /// </summary>
-    private static List<Cut> Cuts(IntPtr target, List<(IntPtr Handle, Cut Cut)> windows, List<Win32.RECT> taskbars)
+    private static List<Cut> Cuts(IntPtr target, List<(IntPtr Handle, Cut Cut)> windows, List<Win32.RECT> taskbars,
+        out HashSet<IntPtr> companions)
     {
+        HashSet<IntPtr> found = [];
+        if (Win32.IsWindowArranged(target))
+        {
+            IntPtr monitor = Win32.MonitorFromWindow(target, Win32.MONITOR_DEFAULTTONEAREST);
+            foreach ((IntPtr handle, _) in windows)
+            {
+                if (handle != target && Win32.MonitorFromWindow(handle, Win32.MONITOR_DEFAULTTONEAREST) == monitor
+                    && Win32.IsWindowArranged(handle))
+                    found.Add(handle);
+            }
+        }
+
+        companions = found;
         // A topmost target is not in the list: then every window is beneath the haze.
         int front = windows.FindIndex(w => w.Handle == target);
-        List<Cut> cuts = windows.Where((w, i) => i > front || (i < front && w.Cut.Hole)).Select(w => w.Cut).Reverse().ToList();
+        List<Cut> cuts = windows.Where((w, i) => i > front || (i < front && (w.Cut.Hole || found.Contains(w.Handle))))
+            .Select(w => found.Contains(w.Handle) && !w.Cut.Hole ? w.Cut with { Hole = true } : w.Cut)
+            .Reverse().ToList();
         cuts.AddRange(taskbars.Select(rect => new Cut(rect, Hole: true)));
         return cuts;
     }
