@@ -169,8 +169,10 @@ internal sealed class DimController : IDisposable
         switch (eventType)
         {
             // GetForegroundWindow may still return the previous window here, and no other event follows.
+            // Alt+Tab can also deliver its shell window's event late, after the new app's: shell windows
+            // are transient, so for them act on whatever is in front now.
             case Win32.EVENT_SYSTEM_FOREGROUND:
-                Refresh(switching: true, activated: hwnd);
+                Refresh(switching: true, activated: IsShellSurface(hwnd) ? IntPtr.Zero : hwnd);
                 break;
 
             case Win32.EVENT_SYSTEM_MINIMIZEEND:
