@@ -236,14 +236,15 @@ internal sealed class DimController : IDisposable
             case TargetKind.Ignore:
                 // Using the taskbar, Start or the tray: show the taskbar undimmed meanwhile.
                 if (IsShellSurface(foreground))
-                {
                     _taskbar.Hide(FadeMs);
 
-                    // A window that hides to the tray hands the foreground to the taskbar; once it is
-                    // gone there is nothing left to dim around, so lift the haze with it.
-                    if (!_zones.Exists(zone => Classify(zone.Target) == TargetKind.Dim))
-                        HideAll();
-                }
+                // A window that hides to the tray hands the foreground to the taskbar; once it is
+                // gone, lift the haze on its display. Other displays in per-display mode keep theirs.
+                foreach (DimZone zone in _zones)
+                    if (zone.Target != IntPtr.Zero && Classify(zone.Target) != TargetKind.Dim)
+                        zone.Hide(FadeMs);
+                if (!_zones.Exists(zone => zone.Target != IntPtr.Zero))
+                    HideAll();
                 return;
             case TargetKind.Hide:
                 HideAll();
